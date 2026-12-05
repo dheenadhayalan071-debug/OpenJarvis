@@ -82,7 +82,11 @@ WORKDIR /app
 
 # Ensure logs are not buffered — Render's log collector needs line-flushed
 # output to show startup progress before the health check timeout.
+# Disable the PyPI update check in the container — it does a blocking
+# urlopen (3s) on every `jarvis serve` start and can push cold start past
+# Render's 15s health-check grace.
 ENV PYTHONUNBUFFERED=1
+ENV OPENJARVIS_NO_UPDATE_CHECK=1
 
 # Fail the build early if the runtime is missing critical dependencies,
 # the Rust extension, or the bundled frontend — cheaper than debugging
