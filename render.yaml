@@ -8,7 +8,11 @@ services:
     dockerfilePath: ./deploy/docker/Dockerfile
     dockerContext: .
 
-    dockerCommand: serve --host 0.0.0.0 --port 10000 --engine litellm --model groq/openai/gpt-oss-120b
+    # The server reads $PORT at startup (see cli/serve.py); --port is omitted
+    # so the same image works on any Render-assigned port. Host must remain
+    # 0.0.0.0 for external access, and $OPENJARVIS_HOME ensures state is
+    # written to the non-root user's home.
+    dockerCommand: serve --host 0.0.0.0 --engine litellm --model groq/openai/gpt-oss-120b
 
     healthCheckPath: /health
     autoDeploy: true

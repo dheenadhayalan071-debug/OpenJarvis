@@ -236,9 +236,34 @@ def serve(
 
     config = load_config()
 
-    # Resolve host/port from CLI args or config
-    bind_host = host or config.server.host
-    bind_port = port if port is not None else config.server.port
+    # Resolve host/port: CLI > env (Render) > config
+    # Render injects PORT and expects the server to bind to 0.0.0.0:$PORT.
+    # The Dockerfile CMD hardcodes 8000 for local use, but production must
+    # respect the dynamic PORT to pass health checks. Priority is
+    # CLI arg > $PORT/HOST env var > config file.
+    env_port = os.environ.get("PORT", "").strip()
+    env_host = os.environ.get("HOST", "").strip()
+    if host:
+        bind_host = host
+    elif env_host:
+        bind_host = env_host
+    else:
+        bind_host = config.server.host
+
+    if port is not None:
+        bind_port = port
+    elif env_port:
+        try:
+            bind_port = int(env_port)
+        except ValueError:
+            logger.warning(
+                "Invalid PORT env value %r; using config port %d",
+                env_port,
+                config.server.port,
+            )
+            bind_port = config.server.port
+    else:
+        bind_port = config.server.port
 
     # Set up engine
     register_builtin_models()

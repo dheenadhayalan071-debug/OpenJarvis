@@ -66,22 +66,26 @@ def test_render_selects_cloud_engine_through_the_serve_cli(tmp_path: Path) -> No
     argv = [*_docker_json_instruction("ENTRYPOINT"), *shlex.split(command)]
     args = _run_fake_jarvis(tmp_path, argv)
 
+    # The dockerCommand intentionally omits --port so the server can respect
+    # the dynamic $PORT env var (see cli/serve.py's PORT handling for Render).
+    # Host must remain 0.0.0.0 for external access, and the engine/model
+    # should match the deployment's configured provider (litellm/groq).
     assert args == [
         "serve",
         "--host",
         "0.0.0.0",
-        "--port",
-        "10000",
         "--engine",
-        "cloud",
+        "litellm",
         "--model",
-        "gpt-4o-mini",
+        "groq/openai/gpt-oss-120b",
     ]
     parsed = serve.make_context("serve", args[1:])
     assert parsed.params["host"] == "0.0.0.0"
-    assert parsed.params["port"] == 10000
-    assert parsed.params["engine_key"] == "cloud"
-    assert parsed.params["model_name"] == "gpt-4o-mini"
+    # When --port is omitted, the server falls back to $PORT (Render) or
+    # config.server.port. Verify the env var is correctly declared.
+    assert parsed.params["port"] is None
+    assert parsed.params["engine_key"] == "litellm"
+    assert parsed.params["model_name"] == "groq/openai/gpt-oss-120b"
     assert "OPENJARVIS_ENGINE" not in _env_vars(service)
     assert _env_vars(service)["PORT"] == {"key": "PORT", "value": "10000"}
 
@@ -102,12 +106,14 @@ def test_docker_and_compose_command_overrides_remain_jarvis_subcommands(
     ]
 
     assert entrypoint == ["jarvis"]
+    # The default CMD intentionally omits --port so the server can respect
+    # $PORT (Render) or config.server.port (local). Hardcoding 8000 would
+    # break dynamic port assignment; the config default still provides 8000
+    # when neither CLI nor env is set.
     assert default_command == [
         "serve",
         "--host",
         "0.0.0.0",
-        "--port",
-        "8000",
     ]
     assert (
         _run_fake_jarvis(tmp_path, [*entrypoint, *default_command]) == default_command
@@ -137,11 +143,13 @@ def test_render_contract_requires_one_supported_cloud_provider() -> None:
     assert service["runtime"] == "docker"
     assert service["dockerfilePath"] == "./deploy/docker/Dockerfile"
     assert service["healthCheckPath"] == "/health"
-    assert env["OPENAI_API_KEY"] == {"key": "OPENAI_API_KEY", "sync": False}
+    # The Blueprint deliberately requires exactly one cloud provider. For this
+    # deployment the provider is Groq via the litellm engine.
+    assert env["GROQ_API_KEY"] == {"key": "GROQ_API_KEY", "sync": False}
     # Every sync:false entry is mandatory during initial Blueprint creation.
     assert [
         item["key"] for item in service["envVars"] if item.get("sync") is False
-    ] == ["OPENAI_API_KEY"]
+    ] == ["GROQ_API_KEY"]
 
 
 def test_render_free_tier_ephemeral_storage_is_explicitly_documented() -> None:
