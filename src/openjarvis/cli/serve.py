@@ -270,6 +270,22 @@ def serve(
     else:
         bind_port = config.server.port
 
+    # Log the resolved bind address to both stdout and stderr so Render's
+    # log collector (which may only capture stdout) shows it before the
+    # health check. PYTHONUNBUFFERED ensures it is flushed.
+    print(
+        f"OpenJarvis serve: bind_host={bind_host!r} bind_port={bind_port}"
+        f" (PORT env={env_port!r} HOST env={env_host!r})",
+        flush=True,
+    )
+    logger.info(
+        "Resolved bind address %s:%d (PORT env=%r HOST env=%r)",
+        bind_host,
+        bind_port,
+        env_port,
+        env_host,
+    )
+
     # Set up engine
     register_builtin_models()
     bus = EventBus(record_history=False)
