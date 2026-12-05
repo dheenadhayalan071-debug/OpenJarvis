@@ -26,6 +26,11 @@ from openjarvis.intelligence import (
 
 logger = logging.getLogger(__name__)
 
+# Use litellm's local cost map to avoid a slow remote fetch (3 retries with
+# backoff) at startup. Render's health check has a ~20s grace period; the
+# fetch alone can take 7s and push a cold start over the limit.
+os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
+
 _DEFAULT_TOOLS = frozenset({"think", "calculator", "web_search"})
 
 
