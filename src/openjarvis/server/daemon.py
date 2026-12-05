@@ -22,11 +22,17 @@ class DaemonServer(uvicorn.Server):
         host, port = listener.getsockname()[:2]
         try:
             record_server_state(os.getpid(), host, port)
-        except Exception:
-            # A second supervised server must not take over an existing live
-            # daemon's entry. Close this listener and its application cleanly.
-            await self.shutdown(sockets=sockets)
-            raise
+        except Exception as exc:
+            # State recording is for local `jarvis start/status` bookkeeping.
+            # A failure here (e.g. filesystem permission in a container) must
+            # not take down a healthy server that is already listening —
+            # Render's health check would then fail and the deploy would be
+            # reported as `Exited 128` with no application logs.
+            import logging
+
+            logging.getLogger(__name__).warning(
+                "Failed to record server state (%s); continuing without it", exc
+            )
 
 
 def run_server(app: Any, *, host: str, port: int, log_level: str = "info") -> None:

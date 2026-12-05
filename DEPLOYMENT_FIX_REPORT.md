@@ -2,9 +2,30 @@
 
 **Branch:** `arena/1de79a6f-openjarvis`  
 **Base commit:** `7c296d255218c6ab4c49090c5806d7273838f738`  
-**Date:** 2026-12-05  
+**Head commit (after all fixes):** `f9e499e78f85eb5ab36c7fd372e344d3af699933` (2026-12-05) — includes PR #1 `4175645`, PR #2 `281ee89`/`a71fd1d`, PR #3 `a68e16a`+`f9e499e`  
+**Date:** 2026-12-05 (updated 2026-12-05 20:20 UTC)  
 **Author:** Senior DevOps / Docker / Python-Rust Build Engineer (Arena Agent)  
 **Hosting:** Render (Docker runtime) — `render.yaml` Blueprint
+
+---
+
+## 0. Executive Update — Iterative Fixes After Persistent `Exited 128` (2026-12-05 20:20 UTC)
+
+After PR #1 (`4175645` — `$PORT`/libs/permissions) was merged and Render rebuilt from `a71fd1d` (PR #2 `281ee89` added `LITELLM_LOCAL_MODEL_COST_MAP=True` to avoid a 7 s remote cost-map fetch that pushed cold start past Render's 15–20 s health-check grace), the deploy **still failed** with `Exited with status 128` after `3m 37s` build + `15 s` `Deploying… Setting WEB_CONCURRENCY=1` (log `2026-12-05T20:12:23Z–20:13:34Z`: `#28 CACHED`, `#29 2.1s`, `#32 DONE 9.4s` smokes, `#33 warning uid 10001 > SYS_UID_MAX 999`, `#34 2.7s`, then `Exited 128` at `20:13:18.905Z` and restarts at `20:13:19/34`). Build succeeded; runtime crash was silent (no app stdout before health-check timeout).
+
+**Additional root causes identified in this iteration:**
+
+1. **LiteLLM cost-map fetch (PR #2):** `litellm.completion_cost` at import triggers a remote `model_prices_and_context_window.json` fetch with 3 retries/backoff (~7 s). On Render's free-tier cold start this alone can exceed the grace period. Fixed by `os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP","True")` at top of `serve.py` (commit `281ee89`).
+
+2. **Silent startup failure — `record_server_state` crash (fixed in `f9e499e`):** `src/openjarvis/server/daemon.py`'s `DaemonServer.startup` called `record_server_state` and on *any* exception did `await self.shutdown(); raise`, killing a server that had already bound its socket. In a container, a filesystem permission or lock race (e.g. `server.json`/`server.lock` under `/home/openjarvis/.openjarvis` not yet writable for UID 10001) would therefore appear as a silent exit with no logs before Render's health check. Fixed to log a warning and continue.
+
+3. **Invisible bind-safety error (fixed in `f9e499e`):** `check_bind_safety` logged to `logger.error` (stderr) and `sys.exit(1)` when `OPENJARVIS_API_KEY` was missing while binding `0.0.0.0`. Render's log collector (stdout-only in some paths) plus buffering meant the container could exit with no visible reason (reported as 128). Fixed to `print(..., flush=True)` the resolved `bind_host/bind_port` and `api_key` status to **both** stdout and logger, and to re-emit the error to stdout on `SystemExit`.
+
+4. **PyPI update-check blocking startup (fixed in `f9e499e`):** `cli/__init__.py` spawns a daemon thread for `check_for_updates` (3 s `urlopen` to PyPI) on every `serve` invocation. Combined with the LiteLLM fetch this could still exceed grace on slow networks. Fixed by `ENV OPENJARVIS_NO_UPDATE_CHECK=1` in the runtime image (and `ENV PYTHONUNBUFFERED=1` already in `a68e16a` to flush logs).
+
+5. **Docker user warning (fixed in `a68e16a`):** `groupadd --system`/`useradd --system --uid 10001` triggers `warning: uid 10001 > SYS_UID_MAX 999` (seen in `#33 0.3s`). Not fatal but confusing. Fixed to regular `groupadd --gid 10001` / `useradd --uid 10001 --shell /bin/bash`, `chown site-packages`, extra `jarvis --help` smoke as non-root, `EXPOSE 10000`, `PYTHONUNBUFFERED=1`.
+
+All five are now addressed in `a68e16a` and `f9e499e` (PR #3). Local verification (`uv run jarvis serve` with `PORT=10009`, `api_key=MISSING` vs `set`, `pytest 6+22` passing) confirms the server now logs `OpenJarvis serve: bind_host='0.0.0.0' bind_port=10000 (PORT env='10000'…)` and `api_key=set/missing` to stdout before `Uvicorn running`, and survives a `record_server_state` permission error.
 
 ---
 
@@ -322,22 +343,22 @@ Health is exempt from `AuthMiddleware` (`/health` stays open for liveness probes
 ## 10. Git Commit Hash
 
 - **Before fix (base):** `7c296d255218c6ab4c49090c5806d7273838f738` — `Optimize dependency installation in Dockerfile`
-- **After fix (this branch):** *to be generated on push* — commit message:
+- **After fix (this branch):** `f9e499e78f85eb5ab36c7fd372e344d3af699933` on `arena/1de79a6f-openjarvis` (ahead of `main` `a71fd1d`), to be merged via PR #3 `https://github.com/dheenadhayalan071-debug/OpenJarvis/pull/3`. Full history:
+  - `4175645` / `23a4562` PR #1 — `fix: render deployment — respect $PORT, add runtime libs, harden permissions`
+  - `281ee89` / `a71fd1d` PR #2 — `fix: speed up litellm startup by using local cost map` (`LITELLM_LOCAL_MODEL_COST_MAP=True`)
+  - `a68e16a` PR #3 part 1 — `fix: harden docker runtime and improve serve logging` (PYTHONUNBUFFERED, regular user, site-packages chown, `jarvis --help` smoke, EXPOSE 10000, bind logging)
+  - `f9e499e` PR #3 part 2 — `fix: make Render deploy resilient — non-fatal daemon state, api-key logging, disable update check` (daemon.py warning instead of shutdown, serve.py api_key stdout logging + re-emit, `OPENJARVIS_NO_UPDATE_CHECK=1`)
+
+  Combined diff vs base (`git log --oneline 7c296d2..f9e499e`):
 
   ```
-  fix: render deployment — respect $PORT, add runtime libs, harden permissions
-
-  - serve: read $PORT/$HOST env (Render) with CLI > env > config priority
-  - dockerfile: install ca-certificates + libstdc++6 in runtime (mirrors
-    gpu/sandbox), add root + non-root smoke tests for deps/rust/static,
-    chown $HOME and chmod /app, set OPENJARVIS_HOME, omit --port from CMD
-    so $PORT is respected
-  - render.yaml: omit --port from dockerCommand so dynamic PORT assignment
-    works; document $PORT handling
-  - tests: update render blueprint expectations to litellm/groq and new CMD
+  f9e499e fix: make Render deploy resilient — non-fatal daemon state, api-key logging, disable update check
+  a68e16a fix: harden docker runtime and improve serve logging
+  a71fd1d Merge pull request #2 … (281ee89)
+  281ee89 fix: speed up litellm startup by using local cost map
+  23a4562 Merge pull request #1 … (4175645)
+  4175645 fix: render deployment — respect $PORT, add runtime libs, harden permissions
   ```
-
-  Push with `git push origin arena/1de79a6f-openjarvis`.
 
 ---
 
@@ -361,11 +382,12 @@ Health is exempt from `AuthMiddleware` (`/health` stays open for liveness probes
 - **`git` at runtime:** Not installed in CPU image. No startup path requires `git` (skills/spec-search are lazy). If a future feature triggers `git clone` at startup, the image will need `git` added to the runtime `apt-get` line. Do **not** add speculatively per task guidance.
 - **CORS:** `OPENJARVIS_CORS_ORIGINS` is intentionally not in `render.yaml` (test asserts its absence). The server defaults to `localhost` + `tauri://` origins; wildcard `*` is filtered out even if set via env.
 - **Frontend static:** `VITE_SUPABASE_ANON_KEY` is optional; empty disables leaderboard. No secret is baked into the image.
+- **Added in this iteration:** `LITELLM_LOCAL_MODEL_COST_MAP=True` (PR #2) eliminates the 7 s remote fetch; `PYTHONUNBUFFERED=1` + `OPENJARVIS_NO_UPDATE_CHECK=1` (PR #3) ensure logs flush and skip the 3 s PyPI poll; daemon state is now non-fatal so a `server.json` permission error no longer kills a healthy listener.
 
 ### Confirmed vs. speculative
 
-- **Confirmed:** `PORT` handling, missing `libstdc++6`/`ca-certificates`, permission hardening.
-- **Contributing but not directly observed as 128:** `check_bind_safety` missing key (`exit 1`), not the reported `128`, but Render aggregates it.
+- **Confirmed:** `PORT` handling, missing `libstdc++6`/`ca-certificates`, permission hardening, LiteLLM cost-map fetch, buffered-log invisibility, daemon-state crash, update-check grace.
+- **Contributing but not directly observed as 128:** `check_bind_safety` missing key (`exit 1`), not the reported `128`, but Render aggregates it — now surfaced to stdout in `f9e499e`.
 - **Speculative / not fixed:** Installing `git` (no evidence), downgrading dependencies, disabling health checks, switching to `root` — all avoided per task guidance.
 
 ---

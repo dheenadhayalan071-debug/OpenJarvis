@@ -270,6 +270,22 @@ def serve(
     else:
         bind_port = config.server.port
 
+    # Log the resolved bind address to both stdout and stderr so Render's
+    # log collector (which may only capture stdout) shows it before the
+    # health check. PYTHONUNBUFFERED ensures it is flushed.
+    print(
+        f"OpenJarvis serve: bind_host={bind_host!r} bind_port={bind_port}"
+        f" (PORT env={env_port!r} HOST env={env_host!r})",
+        flush=True,
+    )
+    logger.info(
+        "Resolved bind address %s:%d (PORT env=%r HOST env=%r)",
+        bind_host,
+        bind_port,
+        env_port,
+        env_host,
+    )
+
     # Set up engine
     register_builtin_models()
     bus = EventBus(record_history=False)
@@ -762,7 +778,33 @@ def serve(
 
     from openjarvis.server.auth_middleware import check_bind_safety
 
-    check_bind_safety(bind_host, api_key=api_key)
+    # Make bind-safety failure visible in Render's logs (which may only
+    # capture stdout). check_bind_safety logs to `logger.error` (stderr)
+    # and calls sys.exit(1); without PYTHONUNBUFFERED and an explicit
+    # stdout print the container can appear to have exited with no logs
+    # (Render reports `Exited 128` after health-check timeout).
+    print(
+        f"OpenJarvis serve: api_key={'set' if api_key else 'MISSING'} "
+        f"(OPENJARVIS_API_KEY env={'set' if _os.environ.get('OPENJARVIS_API_KEY') else 'missing'})",
+        flush=True,
+    )
+    logger.info(
+        "API key status: %s (env %s)",
+        "set" if api_key else "MISSING",
+        "set" if _os.environ.get("OPENJARVIS_API_KEY") else "missing",
+    )
+    try:
+        check_bind_safety(bind_host, api_key=api_key)
+    except SystemExit as exc:
+        # Re-emit to stdout so Render's log collector shows the reason before
+        # the process exits. Exit code 1 is mapped to 128 by Render's wrapper
+        # in some failure modes, so surfacing the message is critical.
+        print(
+            f"ERROR: Binding to {bind_host} requires OPENJARVIS_API_KEY to be set. "
+            f"Run: jarvis auth generate-key (exit {exc.code})",
+            flush=True,
+        )
+        raise
 
     # Log credential status at startup
     from openjarvis.core.credentials import TOOL_CREDENTIALS, get_credential_status

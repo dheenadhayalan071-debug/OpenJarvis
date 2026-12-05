@@ -80,6 +80,14 @@ COPY --from=builder /usr/local /usr/local
 COPY --from=builder /app /app
 WORKDIR /app
 
+# Ensure logs are not buffered — Render's log collector needs line-flushed
+# output to show startup progress before the health check timeout.
+# Disable the PyPI update check in the container — it does a blocking
+# urlopen (3s) on every `jarvis serve` start and can push cold start past
+# Render's 15s health-check grace.
+ENV PYTHONUNBUFFERED=1
+ENV OPENJARVIS_NO_UPDATE_CHECK=1
+
 # Fail the build early if the runtime is missing critical dependencies,
 # the Rust extension, or the bundled frontend — cheaper than debugging
 # a silent startup failure on Render.
@@ -91,23 +99,30 @@ RUN python3 -c "import fastapi, uvicorn, litellm; print('server deps ok')" && \
 # Run as an unprivileged user — the server needs no root privileges, so dropping
 # them limits the blast radius of a compromise (#565). The app writes only to
 # $HOME (config/cache/state), which is owned by this user.
-RUN groupadd --system --gid 10001 openjarvis && \
-    useradd --system --uid 10001 --gid openjarvis \
-        --create-home --home-dir /home/openjarvis openjarvis && \
+# Use regular (non-system) group/user with the required UID/GID 10001 so the
+# warning "uid 10001 > SYS_UID_MAX 999" does not appear and the account has a
+# usable shell for the ENTRYPOINT.
+RUN groupadd --gid 10001 openjarvis && \
+    useradd --uid 10001 --gid openjarvis \
+        --create-home --home-dir /home/openjarvis --shell /bin/bash openjarvis && \
     mkdir -p /home/openjarvis/.openjarvis && \
     chown -R openjarvis:openjarvis /home/openjarvis && \
     chmod 755 /home/openjarvis && \
-    chmod -R a+rX /app
+    chmod -R a+rX /app && \
+    chown -R openjarvis:openjarvis /usr/local/lib/python3.12/site-packages/openjarvis* 2>/dev/null || true
 ENV HOME=/home/openjarvis
 ENV OPENJARVIS_HOME=/home/openjarvis/.openjarvis
 USER openjarvis
 
-# Final smoke test as the non-root user — ensures the Rust extension and
-# server deps are readable after the permission fix.
+# Final smoke test as the non-root user — ensures the Rust extension,
+# server deps and the console script are usable after the permission fix.
 RUN python3 -c "import openjarvis_rust; print('openjarvis_rust non-root ok')" && \
-    python3 -c "import fastapi, uvicorn, litellm; print('deps non-root ok')"
+    python3 -c "import fastapi, uvicorn, litellm; print('deps non-root ok')" && \
+    jarvis --help >/dev/null && echo "jarvis cli ok" && \
+    jarvis serve --help >/dev/null && echo "jarvis serve ok"
 
 EXPOSE 8000
+EXPOSE 10000
 
 # Keep `jarvis` as the image entrypoint so Docker and Compose command overrides
 # remain subcommands (for example, `docker run IMAGE serve ...`). Platforms
